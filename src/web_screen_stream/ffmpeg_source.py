@@ -167,7 +167,8 @@ class MjpegSource(FFmpegSource):
     """MJPEG の URL（例: WDA の http://127.0.0.1:9100）を入力にし、FFmpegSource と同じ H.264 を出す.
 
     エンコードの引数と NAL unit の切り出しは FFmpegSource のまま。縦を 1280 に縮めるのは
-    H.264 baseline の level 3.1 に収めるため。MJPEG はフレームの時刻を持たないので、受け取った時刻を使う。
+    縦向きの iPhone の画面を H.264 baseline の level 3.1 に収めるため(横向きや iPad の画面は収まらない。
+    config の width/height は使わない)。MJPEG はフレームの時刻を持たないので、受け取った時刻を使う。
     config の既定は 10fps・GOP 10（キーフレームが 1 秒ごと）。
     """
 
