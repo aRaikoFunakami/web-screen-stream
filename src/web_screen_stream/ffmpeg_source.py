@@ -1,7 +1,7 @@
-"""FFmpeg x11grab → H.264 パイプラインソース.
+"""FFmpeg → H.264 パイプラインソース.
 
-Xvfb 仮想ディスプレイを FFmpeg でキャプチャし、
-H.264 Annex-B raw ストリームを stdout パイプで読み取る。
+Xvfb 仮想ディスプレイを FFmpeg でキャプチャし（FFmpegSource）、または MJPEG の URL を
+読み（MjpegSource、iOS の WDA の画面など）、H.264 Annex-B raw ストリームを stdout パイプで読み取る。
 """
 
 import asyncio
@@ -40,17 +40,24 @@ class FFmpegSource:
     def is_running(self) -> bool:
         return self._running
 
+    def _input_args(self) -> list[str]:
+        """FFmpeg の入力の引数（x11grab）。派生クラスはここだけを替える."""
+        c = self._config
+        return [
+            "-f", "x11grab",
+            "-video_size", f"{c.width}x{c.height}",
+            "-framerate", str(c.framerate),
+            "-draw_mouse", "1" if c.draw_mouse else "0",
+            "-i", c.display,
+        ]
+
     def _build_command(self) -> list[str]:
         """FFmpeg コマンドを構築する."""
         c = self._config
         return [
             "ffmpeg",
             "-nostdin",
-            "-f", "x11grab",
-            "-video_size", f"{c.width}x{c.height}",
-            "-framerate", str(c.framerate),
-            "-draw_mouse", "1" if c.draw_mouse else "0",
-            "-i", c.display,
+            *self._input_args(),
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-tune", "zerolatency",
@@ -154,3 +161,25 @@ class FFmpegSource:
             logger.debug("FFmpeg already exited (PID=%d)", pid)
         finally:
             self._process = None
+
+
+class MjpegSource(FFmpegSource):
+    """MJPEG の URL（例: WDA の http://127.0.0.1:9100）を入力にし、FFmpegSource と同じ H.264 を出す.
+
+    エンコードの引数と NAL unit の切り出しは FFmpegSource のまま。縦を 1280 に縮めるのは
+    H.264 baseline の level 3.1 に収めるため。MJPEG はフレームの時刻を持たないので、受け取った時刻を使う。
+    config の既定は 10fps・GOP 10（キーフレームが 1 秒ごと）。
+    """
+
+    def __init__(self, mjpeg_url: str, config: StreamConfig | None = None):
+        super().__init__(config or StreamConfig(framerate=10, gop_size=10))
+        self._mjpeg_url = mjpeg_url
+
+    def _input_args(self) -> list[str]:
+        return [
+            "-f", "mjpeg",
+            "-use_wallclock_as_timestamps", "1",
+            "-i", self._mjpeg_url,
+            "-vf", "scale=-2:1280",
+            "-r", str(self._config.framerate),
+        ]
