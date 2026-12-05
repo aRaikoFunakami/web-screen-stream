@@ -180,6 +180,7 @@ class MjpegSource(FFmpegSource):
         super().__init__(config or StreamConfig(framerate=10, gop_size=10))
         self._mjpeg_url = mjpeg_url
         self._resized = False
+        self._closed = False
 
     def _input_args(self) -> list[str]:
         return [
@@ -207,15 +208,26 @@ class MjpegSource(FFmpegSource):
         except Exception:
             pass
 
+    async def stop(self) -> None:
+        self._closed = True
+        await super().stop()
+
     async def stream(self) -> AsyncIterator[bytes]:
-        while True:
-            self._resized = False
-            async for nal in super().stream():
-                yield nal
-            if not (self._resized and self._running):
-                return
-            await self.stop()
-            await self.start()
+        try:
+            while True:
+                self._resized = False
+                async for nal in super().stream():
+                    yield nal
+                if not self._resized or self._closed:
+                    return
+                await super().stop()
+                if self._closed:
+                    return
+                await self.start()
+        finally:
+            # 起動し直している間に stop() が済んでいたら、そのあと起動した FFmpeg を止める
+            if self._closed and self._process:
+                self._process.kill()
 
 
 # FFmpeg 7.1・9.1 が入力の画像の大きさ・形式の変化で出す行(既定のログの水準で出る)

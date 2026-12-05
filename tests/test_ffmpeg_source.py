@@ -60,11 +60,7 @@ def _frame_sizes(h264: bytes) -> list[str]:
     return [s.strip(",") for s in out.split()]
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
-async def test_mjpeg_source_follows_rotation():
-    """縦（588x1280）の途中で横（1280x588）に変わったら、横の画面を歪めずに横長の H.264 で出す."""
-    portrait, landscape = _jpeg("588x1280"), _jpeg("1280x588")
-
+def _rotating_server(portrait: bytes, landscape: bytes):
     connections = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -87,6 +83,13 @@ async def test_mjpeg_source_follows_rotation():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, connections
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+async def test_mjpeg_source_follows_rotation():
+    """縦（588x1280）の途中で横（1280x588）に変わったら、横の画面を歪めずに横長の H.264 で出す."""
+    server, connections = _rotating_server(_jpeg("588x1280"), _jpeg("1280x588"))
     src = MjpegSource(f"http://127.0.0.1:{server.server_address[1]}")
     nals: list[bytes] = []
 
@@ -107,3 +110,49 @@ async def test_mjpeg_source_follows_rotation():
     assert "588x1280" in sizes
     assert "1280x588" in sizes
     assert len(connections) == 2  # 大きさが変わったところで 1 回だけ起動し直す
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+async def test_mjpeg_source_stop_during_restart_leaves_no_ffmpeg(monkeypatch):
+    """起動し直している最中に止められても（BrowserStreamSession.stop と同じ順: stop → 読む task の cancel）、FFmpeg を残さない."""
+    from web_screen_stream.ffmpeg_source import FFmpegSource
+
+    server, _ = _rotating_server(_jpeg("588x1280"), _jpeg("1280x588"))
+    src = MjpegSource(f"http://127.0.0.1:{server.server_address[1]}")
+    processes = []
+    restarting = asyncio.Event()
+    orig_start, orig_stop = MjpegSource.start, FFmpegSource.stop
+
+    async def start(self):
+        await orig_start(self)
+        processes.append(self._process)
+
+    async def stop(self):
+        if self._resized and not restarting.is_set():  # 起動し直すための停止。ここで外から止められる
+            restarting.set()
+            await asyncio.sleep(0.5)
+        await orig_stop(self)
+
+    monkeypatch.setattr(MjpegSource, "start", start)
+    monkeypatch.setattr(FFmpegSource, "stop", stop)
+
+    async def read():
+        async for _ in src.stream():
+            pass
+
+    try:
+        await src.start()
+        task = asyncio.create_task(read())
+        await asyncio.wait_for(restarting.wait(), 10)
+        await src.stop()
+        await asyncio.sleep(1)  # 起動し直しが stop の後に走る時間
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    finally:
+        server.shutdown()
+
+    for p in processes:
+        await asyncio.wait_for(p.wait(), 3)  # 残っていれば終わらずに TimeoutError
