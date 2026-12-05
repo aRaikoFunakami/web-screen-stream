@@ -190,3 +190,32 @@ async def test_mjpeg_source_stop_during_restart_leaves_no_ffmpeg(monkeypatch):
 
     for p in processes:
         await asyncio.wait_for(p.wait(), 3)  # 残っていれば終わらずに TimeoutError
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+async def test_mjpeg_source_stop_while_restarting_ffmpeg_ends_stream(monkeypatch):
+    """起動し直しの FFmpeg を作っている間に stop() されても、stream() は自分で終わり、FFmpeg を残さない."""
+    server, _ = _rotating_server(_jpeg("588x1280"), _jpeg("1280x588"))
+    src = MjpegSource(f"http://127.0.0.1:{server.server_address[1]}")
+    processes = []
+    orig_start = MjpegSource.start
+
+    async def start(self):
+        if processes:  # 起動し直し。FFmpeg を作る前に stop() が来る
+            await self.stop()
+        await orig_start(self)
+        processes.append(self._process)
+
+    monkeypatch.setattr(MjpegSource, "start", start)
+
+    async def read():
+        async for _ in src.stream():
+            pass
+
+    try:
+        await src.start()
+        await asyncio.wait_for(read(), 5)  # サーバーが接続を閉じる（約 8 秒）までに自分で終わらなければ TimeoutError
+    finally:
+        server.shutdown()
+    for p in processes:
+        await asyncio.wait_for(p.wait(), 3)

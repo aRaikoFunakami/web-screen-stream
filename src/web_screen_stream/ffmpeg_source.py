@@ -224,10 +224,12 @@ class MjpegSource(FFmpegSource):
                 if self._closed:
                     return
                 await self.start()
+                if self._closed:  # FFmpeg を作っている間に stop() が来た
+                    return
         finally:
             # 起動し直している間に stop() が済んでいたら、そのあと起動した FFmpeg を止める
             if self._closed and self._process:
-                self._process.kill()
+                await super().stop()
 
 
 # FFmpeg 7.1・9.1 が入力の変化で出す行の頭(既定のログの水準で出る)。画像の大きさ・形式の変化は
