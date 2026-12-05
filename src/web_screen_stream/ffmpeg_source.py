@@ -166,21 +166,73 @@ class FFmpegSource:
 class MjpegSource(FFmpegSource):
     """MJPEG の URL（例: WDA の http://127.0.0.1:9100）を入力にし、FFmpegSource と同じ H.264 を出す.
 
-    エンコードの引数と NAL unit の切り出しは FFmpegSource のまま。縦を 1280 に縮めるのは
-    縦向きの iPhone の画面を H.264 baseline の level 3.1 に収めるため(横向きや iPad の画面は収まらない。
+    エンコードの引数と NAL unit の切り出しは FFmpegSource のまま。長い辺を 1280 に縮めるのは
+    iPhone の画面を縦でも横でも H.264 baseline の level 3.1 に収めるため(iPad の画面は収まらない。
     config の width/height は使わない)。MJPEG はフレームの時刻を持たないので、受け取った時刻を使う。
     config の既定は 10fps・GOP 10（キーフレームが 1 秒ごと）。
+
+    回転などで画像の大きさや EXIF の Orientation が変わると、FFmpeg は最初の大きさに引き伸ばし続ける
+    (エンコーダの大きさは途中で変えられない)。そのため、FFmpeg が大きさの変化を知らせたら FFmpeg を起動し直し、新しい
+    大きさの SPS から出し直す。stream() はその間も終わらない。
     """
 
     def __init__(self, mjpeg_url: str, config: StreamConfig | None = None):
         super().__init__(config or StreamConfig(framerate=10, gop_size=10))
         self._mjpeg_url = mjpeg_url
+        self._resized = False
+        self._closed = False
 
     def _input_args(self) -> list[str]:
         return [
             "-f", "mjpeg",
             "-use_wallclock_as_timestamps", "1",
             "-i", self._mjpeg_url,
-            "-vf", "scale=-2:1280",
+            "-vf", "scale='if(gt(iw,ih),1280,-2)':'if(gt(iw,ih),-2,1280)'",
             "-r", str(self._config.framerate),
         ]
+
+    async def _log_stderr(self) -> None:
+        """FFmpeg が入力の大きさの変化を知らせたら、その FFmpeg を終わらせる(stream() が起動し直す)."""
+        process = self._process
+        if not process or not process.stderr:
+            return
+        try:
+            async for line in process.stderr:
+                text = line.decode("utf-8", errors="replace").rstrip()
+                if _RESIZED in text and self._running:
+                    logger.info("MJPEG の画像の大きさが変わったので FFmpeg を起動し直す: %s", text)
+                    self._resized = True
+                    process.terminate()
+                elif text:
+                    logger.debug("FFmpeg: %s", text)
+        except Exception:
+            pass
+
+    async def stop(self) -> None:
+        self._closed = True
+        await super().stop()
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        try:
+            while True:
+                self._resized = False
+                async for nal in super().stream():
+                    yield nal
+                if not self._resized or self._closed:
+                    return
+                await super().stop()
+                if self._closed:
+                    return
+                await self.start()
+                if self._closed:  # FFmpeg を作っている間に stop() が来た
+                    return
+        finally:
+            # 起動し直している間に stop() が済んでいたら、そのあと起動した FFmpeg を止める
+            if self._closed and self._process:
+                await super().stop()
+
+
+# FFmpeg 7.1・9.1 が入力の変化で出す行の頭(既定のログの水準で出る)。画像の大きさ・形式の変化は
+# 「video parameters changed」、EXIF の Orientation の変化は「display matrix changed」が続く。
+# WDA は回転を、画像の大きさで知らせることも、EXIF の Orientation で知らせることもある
+_RESIZED = "Reconfiguring filter graph because"
