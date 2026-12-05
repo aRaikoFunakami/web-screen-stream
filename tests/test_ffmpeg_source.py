@@ -23,7 +23,7 @@ def test_mjpeg_source_replaces_only_input():
     cmd = src._build_command()
     assert cmd[: cmd.index("-c:v")] == [
         "ffmpeg", "-nostdin",
-        "-f", "mjpeg", "-use_wallclock_as_timestamps", "1", "-i", url, "-vf", "scale=-2:1280", "-r", "10",
+        "-f", "mjpeg", "-use_wallclock_as_timestamps", "1", "-i", url, "-vf", "scale='if(gt(iw,ih),1280,-2)':'if(gt(iw,ih),-2,1280)'", "-r", "10",
     ]
     enc = _encoder_args(cmd)
     assert enc == _encoder_args(FFmpegSource(StreamConfig(framerate=10, gop_size=10))._build_command())
@@ -32,3 +32,78 @@ def test_mjpeg_source_replaces_only_input():
     assert enc[enc.index("-tune") + 1] == "zerolatency"
     assert enc[enc.index("-x264-params") + 1] == "repeat-headers=1"
     assert enc[enc.index("-g") + 1] == "10"
+
+
+# --- 回転（MJPEG の画像の大きさが途中で変わる）---
+
+import asyncio
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+
+def _jpeg(size: str) -> bytes:
+    return subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={size}", "-frames:v", "1", "-f", "mjpeg", "-"],
+        check=True, capture_output=True,
+    ).stdout
+
+
+def _frame_sizes(h264: bytes) -> list[str]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-f", "h264", "-i", "-", "-show_entries", "frame=width,height", "-of", "csv=p=0:s=x"],
+        input=h264, check=True, capture_output=True,
+    ).stdout.decode()
+    return [s.strip(",") for s in out.split()]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+async def test_mjpeg_source_follows_rotation():
+    """縦（588x1280）の途中で横（1280x588）に変わったら、横の画面を歪めずに横長の H.264 で出す."""
+    portrait, landscape = _jpeg("588x1280"), _jpeg("1280x588")
+
+    connections = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # WDA と同じ multipart/x-mixed-replace。最初の接続は縦を 2 秒、そのあと横。次の接続からは横だけ
+            connections.append(self.path)
+            first = len(connections) == 1
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=b")
+            self.end_headers()
+            try:
+                for i in range(60):
+                    img = portrait if first and i < 20 else landscape
+                    self.wfile.write(b"--b\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(img) + img + b"\r\n")
+                    threading.Event().wait(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    src = MjpegSource(f"http://127.0.0.1:{server.server_address[1]}")
+    nals: list[bytes] = []
+
+    async def read():
+        async for nal in src.stream():
+            nals.append(nal)
+
+    try:
+        await src.start()
+        task = asyncio.create_task(read())
+        await asyncio.sleep(5)
+        await src.stop()
+        await asyncio.wait_for(task, 10)
+    finally:
+        server.shutdown()
+
+    sizes = _frame_sizes(b"".join(nals))
+    assert "588x1280" in sizes
+    assert "1280x588" in sizes
+    assert len(connections) == 2  # 大きさが変わったところで 1 回だけ起動し直す
