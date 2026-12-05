@@ -171,8 +171,8 @@ class MjpegSource(FFmpegSource):
     config の width/height は使わない)。MJPEG はフレームの時刻を持たないので、受け取った時刻を使う。
     config の既定は 10fps・GOP 10（キーフレームが 1 秒ごと）。
 
-    回転などで画像の大きさが変わると、FFmpeg は最初の大きさに引き伸ばし続ける(エンコーダの大きさは
-    途中で変えられない)。そのため、FFmpeg が大きさの変化を知らせたら FFmpeg を起動し直し、新しい
+    回転などで画像の大きさや EXIF の Orientation が変わると、FFmpeg は最初の大きさに引き伸ばし続ける
+    (エンコーダの大きさは途中で変えられない)。そのため、FFmpeg が大きさの変化を知らせたら FFmpeg を起動し直し、新しい
     大きさの SPS から出し直す。stream() はその間も終わらない。
     """
 
@@ -230,5 +230,7 @@ class MjpegSource(FFmpegSource):
                 self._process.kill()
 
 
-# FFmpeg 7.1・9.1 が入力の画像の大きさ・形式の変化で出す行(既定のログの水準で出る)
-_RESIZED = "Reconfiguring filter graph because video parameters changed"
+# FFmpeg 7.1・9.1 が入力の変化で出す行の頭(既定のログの水準で出る)。画像の大きさ・形式の変化は
+# 「video parameters changed」、EXIF の Orientation の変化は「display matrix changed」が続く。
+# WDA は回転を、画像の大きさで知らせることも、EXIF の Orientation で知らせることもある
+_RESIZED = "Reconfiguring filter graph because"

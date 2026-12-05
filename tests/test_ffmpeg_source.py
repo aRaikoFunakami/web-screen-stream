@@ -52,6 +52,13 @@ def _jpeg(size: str) -> bytes:
     ).stdout
 
 
+def _with_exif_orientation(jpeg: bytes, orientation: int) -> bytes:
+    """JPEG に EXIF の Orientation だけを足す（WDA は回転をこれで知らせることがある。画像の大きさは縦のまま）."""
+    ifd = b"\x01\x00" + b"\x12\x01\x03\x00\x01\x00\x00\x00" + bytes([orientation, 0, 0, 0]) + b"\x00\x00\x00\x00"
+    exif = b"Exif\x00\x00" + b"II*\x00\x08\x00\x00\x00" + ifd
+    return jpeg[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + jpeg[2:]
+
+
 def _frame_sizes(h264: bytes) -> list[str]:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-f", "h264", "-i", "-", "-show_entries", "frame=width,height", "-of", "csv=p=0:s=x"],
@@ -110,6 +117,33 @@ async def test_mjpeg_source_follows_rotation():
     assert "588x1280" in sizes
     assert "1280x588" in sizes
     assert len(connections) == 2  # 大きさが変わったところで 1 回だけ起動し直す
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+async def test_mjpeg_source_follows_exif_rotation():
+    """画像の大きさは縦のまま EXIF の Orientation で横を知らせる MJPEG でも、横長の H.264 で出し直す."""
+    portrait = _jpeg("588x1280")
+    server, connections = _rotating_server(portrait, _with_exif_orientation(portrait, 6))
+    src = MjpegSource(f"http://127.0.0.1:{server.server_address[1]}")
+    nals: list[bytes] = []
+
+    async def read():
+        async for nal in src.stream():
+            nals.append(nal)
+
+    try:
+        await src.start()
+        task = asyncio.create_task(read())
+        await asyncio.sleep(5)
+        await src.stop()
+        await asyncio.wait_for(task, 10)
+    finally:
+        server.shutdown()
+
+    sizes = _frame_sizes(b"".join(nals))
+    assert "588x1280" in sizes
+    assert "1280x588" in sizes
+    assert len(connections) == 2
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
