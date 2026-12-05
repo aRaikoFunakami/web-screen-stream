@@ -70,7 +70,10 @@ class BrowserStreamSession:
         url: str | None = None,
         source: FFmpegSource | None = None,
     ):
-        """source を渡すと、その出力（H.264 NAL）を配信する（例: MjpegSource。Xvfb を使わない）。"""
+        """source を渡すと、その出力（H.264 NAL）を配信する（例: MjpegSource。Xvfb を使わない）。
+
+        source を渡しても、display と resolution は config の値を返す（source の映像の大きさではない）。
+        """
         self._session_id = session_id
         self._config = config
         self._url = url
