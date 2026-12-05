@@ -2,6 +2,7 @@
 
 FFmpegSource からの H.264 NAL units を複数の WebSocket クライアントに
 マルチキャスト配信する。Late-join 対策として SPS/PPS + GOP キャッシュを保持。
+BrowserStreamSession は入力（source。例: MjpegSource）を外から受け取れ、その場合は Xvfb を使わない。
 
 android-screen-stream の StreamSession/StreamManager と同設計。
 """
@@ -67,12 +68,17 @@ class BrowserStreamSession:
         config: StreamConfig,
         *,
         url: str | None = None,
+        source: FFmpegSource | None = None,
     ):
+        """source を渡すと、その出力（H.264 NAL）を配信する（例: MjpegSource。Xvfb を使わない）。
+
+        source を渡しても、display と resolution は config の値を返す（source の映像の大きさではない）。
+        """
         self._session_id = session_id
         self._config = config
         self._url = url
         self._created_at = time.time()
-        self._ffmpeg = FFmpegSource(config)
+        self._ffmpeg = source if source is not None else FFmpegSource(config)
         self._subscribers: list[asyncio.Queue[bytes]] = []
         self._lock = asyncio.Lock()
         self._broadcast_task: asyncio.Task | None = None
