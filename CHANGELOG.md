@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 (2026-12-05)
+
+### Added
+
+- `MjpegSource`: MJPEG の URL（iOS の WDA の画面など）を入力にして、`FFmpegSource` と同じ H.264 を出す。長い辺を 1280 に縮める（縦も横も baseline の level 3.1 に収まる）（#25）
+- `BrowserStreamSession(…, source=…)`: 入力の source を渡せる。渡さなければ今までどおり `FFmpegSource(config)` を作る（#26）
+
+### Fixed
+
+- `MjpegSource` が、回転で画像の大きさや EXIF の Orientation が変わったとき、横の画面を最初の縦長に引き伸ばさないようにした。FFmpeg が「Reconfiguring filter graph because …」を出したら FFmpeg を起動し直し、新しい大きさの SPS から出し直す。起動し直している最中に `stop()` されたら起動し直さない（#27）
+
 ## 1.2.1 (2026-11-28)
 
 ### Fixed
