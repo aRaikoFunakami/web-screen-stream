@@ -587,3 +587,49 @@ async def test_proxy_without_url_is_rejected_before_allocating_display():
 
     with pytest.raises(ProxyConfigError):
         await SessionManager(xvfb_manager=FakeXvfb()).create("p", StreamConfig(proxy={"server": "http://127.0.0.1:1"}))
+
+
+# ============================================================
+# 入力の差し替え（MjpegSource など。smartestiroid-ui#875）
+# ============================================================
+
+
+class _FakeSource:
+    """FFmpegSource と同じ口（start / stream / stop）を持つ偽物."""
+
+    def __init__(self, nals: list[bytes]):
+        self._nals = nals
+        self.started = False
+        self.stopped = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        for nal in self._nals:
+            yield nal
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+class TestSourceOverride:
+    async def test_session_streams_from_the_given_source(self):
+        """source を渡すと FFmpegSource(config) を作らず、その出力を配信・GOP キャッシュに使う."""
+        source = _FakeSource([SPS, PPS, IDR, NON_IDR1])
+        session = BrowserStreamSession("ios", None, source=source)
+        await session.start()
+        await asyncio.wait_for(session._idr_ready.wait(), timeout=1)
+        got = []
+        async for nal in session.subscribe():
+            got.append(nal)
+            if len(got) == 4:
+                break
+        await session.stop()
+        assert source.started and source.stopped
+        assert got == [SPS, PPS, IDR, NON_IDR1]
+
+    def test_without_source_the_session_builds_ffmpeg_from_config(self):
+        """source を渡さなければ今までどおり（Web の配信は変わらない）."""
+        session = BrowserStreamSession("web", None)
+        assert type(session._ffmpeg).__name__ == "FFmpegSource"
